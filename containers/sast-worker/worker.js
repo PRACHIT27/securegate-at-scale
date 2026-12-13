@@ -229,22 +229,6 @@ async function processScan(message) {
 
   console.log('DynamoDB updated — status: sast_complete');
 
-  // Peek SQS before exiting — handles burst scenario
-  const peek = await sqs.send(new ReceiveMessageCommand({
-    QueueUrl:            QUEUE_URL,
-    MaxNumberOfMessages: 1,
-    WaitTimeSeconds:     2,
-    VisibilityTimeout:   VISIBILITY
-  }));
-
-  if (peek.Messages?.length > 0) {
-    console.log('Another job waiting — processing immediately');
-    await processScan(peek.Messages[0]);
-    await deleteMessage(peek.Messages[0].ReceiptHandle);
-    return;
-  }
-
-  // Cleanup
   try {
     fs.rmSync(`/tmp/scan-${scanId}`, { recursive: true, force: true });
   } catch (_) {}
