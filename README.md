@@ -1,6 +1,6 @@
 # SecureGate at Scale
 
-CS6650 final project by Prachit Tupe and Archit.
+CS6650 final project by Prachit Tupe and Archit Gupta.
 
 This project takes SecureGate, a pull-request security scanner, and tests whether it holds up at company scale: hundreds of repos and bursts of pull requests at once. The pipeline in this first commit comes from an earlier prototype built in June 2026 by Prachit Tupe and Parishi Shah ([PRACHIT27/SecureGateway](https://github.com/PRACHIT27/SecureGateway)). Everything after that commit is new work for this project: load testing, scaling and failure experiments.
 
