@@ -1,0 +1,210 @@
+name: SecureGate Security Scan
+
+on:
+  workflow_call:
+    inputs:
+      ecr-repo:
+        description: ECR repository URI for client scan images
+        required: true
+        type: string
+      s3-bucket:
+        description: S3 bucket name for source upload
+        required: true
+        type: string
+    secrets:
+      api-gateway-url:
+        description: SecureGate API Gateway URL
+        required: true
+      api-key:
+        description: SecureGate API key
+        required: true
+      aws-access-key:
+        description: AWS access key ID
+        required: true
+      aws-secret-key:
+        description: AWS secret access key
+        required: true
+      aws-session-token:
+        description: AWS session token (Learner Lab)
+        required: false
+
+jobs:
+  security-scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      # ── Step 1: Checkout ─────────────────────────────────────────
+      - name: Checkout code
+        uses: actions/checkout@v3
+
+      # ── Step 2: Validate .securegateway.yml ──────────────────────
+      - name: Validate SecureGate config
+        run: |
+          if [ ! -f .securegateway.yml ]; then
+            echo "ERROR: .securegateway.yml not found in repo root"
+            echo ""
+            echo "Add a .securegateway.yml file:"
+            echo "api:"
+            echo "  port: 3000"
+            echo "  start: npm start"
+            echo "  healthcheck: /health"
+            echo "  endpoints:"
+            echo "    - path: /api/users"
+            echo "      method: GET"
+            exit 1
+          fi
+          echo ".securegateway.yml found"
+
+      # ── Step 3: Configure AWS credentials ────────────────────────
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v2
+        with:
+          aws-access-key-id: ${{ secrets.aws-access-key }}
+          aws-secret-access-key: ${{ secrets.aws-secret-key }}
+          aws-session-token: ${{ secrets.aws-session-token }}
+          aws-region: us-east-1
+
+      # ── Step 4: Login to ECR ──────────────────────────────────────
+      - name: Login to ECR
+        uses: aws-actions/amazon-ecr-login@v1
+
+      # ── Step 5: Upload source to S3 ──────────────────────────────
+      # SAST worker downloads this to scan — docker pull not available in Fargate
+      - name: Upload source to S3
+        run: |
+          zip -r source.zip . \
+            --exclude "*.git*" \
+            --exclude "node_modules/*" \
+            --exclude "*.zip"
+          aws s3 cp source.zip \
+            s3://${{ inputs.s3-bucket }}/source/${{ github.sha }}.zip
+          echo "Source uploaded: s3://${{ inputs.s3-bucket }}/source/${{ github.sha }}.zip"
+          rm source.zip
+
+      # ── Step 6: Fire warmup in background ────────────────────────
+      # Boots SAST Fargate worker while docker build runs
+      # Hides ~18s cold start inside build time
+      - name: Fire warmup
+        run: |
+          curl -s -X POST "${{ secrets.api-gateway-url }}/warmup" \
+            -H "x-api-key: ${{ secrets.api-key }}" \
+            -H "Content-Type: application/json" \
+            -d '{"commitSha": "${{ github.sha }}"}' &
+          echo "Warmup fired in background"
+
+      # ── Step 7: Docker build ──────────────────────────────────────
+      - name: Docker build
+        run: |
+          docker build -t ${{ inputs.ecr-repo }}/client-scans:${{ github.sha }} .
+          echo "Build complete"
+
+      # ── Step 8: Docker push to ECR ────────────────────────────────
+      # Push both commit SHA tag and latest tag
+      # latest tag needed for target task definition fallback
+      - name: Push to ECR
+        run: |
+          docker push ${{ inputs.ecr-repo }}/client-scans:${{ github.sha }}
+          docker tag ${{ inputs.ecr-repo }}/client-scans:${{ github.sha }} ${{ inputs.ecr-repo }}/client-scans:latest
+          docker push ${{ inputs.ecr-repo }}/client-scans:latest
+          echo "Image confirmed in ECR (SHA + latest tags)"
+
+      # ── Step 9: Trigger scan ──────────────────────────────────────
+      - name: Trigger scan
+        id: trigger
+        run: |
+          RESPONSE=$(curl -s -X POST "${{ secrets.api-gateway-url }}/scan" \
+            -H "x-api-key: ${{ secrets.api-key }}" \
+            -H "Content-Type: application/json" \
+            -d "{
+              \"imageUri\": \"${{ inputs.ecr-repo }}/client-scans:${{ github.sha }}\",
+              \"commitSha\": \"${{ github.sha }}\",
+              \"prNumber\": \"${{ github.event.pull_request.number }}\",
+              \"repo\": \"${{ github.repository }}\",
+              \"githubToken\": \"${{ github.token }}\"
+            }")
+
+          echo "Response: $RESPONSE"
+          SCAN_ID=$(echo $RESPONSE | jq -r '.scanId // empty')
+
+          if [ -z "$SCAN_ID" ]; then
+            echo "ERROR: No scanId returned"
+            echo "Response: $RESPONSE"
+            exit 1
+          fi
+
+          echo "SCAN_ID=$SCAN_ID" >> $GITHUB_ENV
+          echo "Scan triggered — scanId: $SCAN_ID"
+
+      # ── Step 10: Poll for results ─────────────────────────────────
+      - name: Poll for results
+        run: |
+          echo "Polling for scan results (max 10 minutes)..."
+
+          for i in $(seq 1 60); do
+            OVERALL=$(aws dynamodb get-item \
+              --table-name securegateway-scans \
+              --key "{\"scanId\": {\"S\": \"$SCAN_ID\"}}" \
+              --query 'Item.overall_status.S' \
+              --output text 2>/dev/null || echo "PENDING")
+
+            FAST_BLOCK=$(aws dynamodb get-item \
+              --table-name securegateway-scans \
+              --key "{\"scanId\": {\"S\": \"$SCAN_ID\"}}" \
+              --query 'Item.fastBlock.BOOL' \
+              --output text 2>/dev/null || echo "false")
+
+            echo "T+${i}0s: overall_status=$OVERALL fastBlock=$FAST_BLOCK"
+
+            if [ "$OVERALL" = "complete" ] || [ "$OVERALL" = "failed" ]; then
+              echo "Scan finished"
+              break
+            fi
+
+            if [ "$FAST_BLOCK" = "True" ]; then
+              echo "Fast block triggered"
+              break
+            fi
+
+            if [ "$i" -eq 60 ]; then
+              echo "Timeout — scan exceeded 10 minutes"
+              exit 1
+            fi
+
+            sleep 10
+          done
+
+      # ── Step 11: Check result ─────────────────────────────────────
+      - name: Check result
+        run: |
+          HIGH=$(aws dynamodb get-item \
+            --table-name securegateway-scans \
+            --key "{\"scanId\": {\"S\": \"$SCAN_ID\"}}" \
+            --query 'Item.highCount.N' \
+            --output text 2>/dev/null || echo "0")
+
+          MEDIUM=$(aws dynamodb get-item \
+            --table-name securegateway-scans \
+            --key "{\"scanId\": {\"S\": \"$SCAN_ID\"}}" \
+            --query 'Item.mediumCount.N' \
+            --output text 2>/dev/null || echo "0")
+
+          OVERALL=$(aws dynamodb get-item \
+            --table-name securegateway-scans \
+            --key "{\"scanId\": {\"S\": \"$SCAN_ID\"}}" \
+            --query 'Item.overall_status.S' \
+            --output text 2>/dev/null || echo "unknown")
+
+          echo "=========================="
+          echo "HIGH:   $HIGH"
+          echo "MEDIUM: $MEDIUM"
+          echo "Status: $OVERALL"
+          echo "Full report on PR comment"
+          echo "=========================="
+
+          if [ "$HIGH" -gt "0" ] || [ "$OVERALL" = "failed" ]; then
+            echo "Security scan FAILED — merge blocked"
+            exit 1
+          fi
+
+          echo "Security scan PASSED"

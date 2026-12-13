@@ -1,0 +1,29 @@
+{
+  "name": "sast-scanner",
+  "version": "1.0.0",
+  "description": "Static Application Security Testing (SAST) Scanner for Node.js applications",
+  "main": "server.js",
+  "type": "module",
+  "scripts": {
+    "start": "node server.js",
+    "worker": "node worker.js",
+    "dev": "node --watch server.js"
+  },
+  "keywords": [
+    "sast",
+    "security",
+    "scanner",
+    "vulnerability",
+    "static-analysis"
+  ],
+  "author": "",
+  "license": "MIT",
+  "dependencies": {
+    "cors": "^2.8.5",
+    "express": "^4.18.2",
+    "@aws-sdk/client-sqs": "^3.0.0",
+    "@aws-sdk/client-dynamodb": "^3.0.0",
+    "@aws-sdk/lib-dynamodb": "^3.0.0",
+    "@aws-sdk/client-s3": "^3.0.0"
+  }
+}
