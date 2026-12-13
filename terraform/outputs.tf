@@ -45,7 +45,7 @@ output "dynamodb_scans_table" {
 
 output "s3_reports_bucket" {
   description = "S3 reports bucket name"
-  value       = aws_s3_bucket.reports.bucket
+  value       = local.reports_bucket
 }
 
 output "vpc_id" {

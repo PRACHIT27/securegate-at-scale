@@ -61,7 +61,7 @@ resource "aws_ecs_task_definition" "sast_worker" {
     environment = [
       { name = "QUEUE_URL",        value = aws_sqs_queue.sast_queue.url },
       { name = "DYNAMODB_TABLE",   value = aws_dynamodb_table.scans.name },
-      { name = "S3_BUCKET",        value = aws_s3_bucket.reports.bucket },
+      { name = "S3_BUCKET",        value = local.reports_bucket },
       { name = "AWS_REGION",       value = var.aws_region },
       { name = "MAX_WAIT_SECONDS", value = "600" }
     ]
@@ -96,7 +96,7 @@ resource "aws_ecs_task_definition" "pentest_worker" {
     environment = [
       { name = "QUEUE_URL",        value = aws_sqs_queue.pentest_queue.url },
       { name = "DYNAMODB_TABLE",   value = aws_dynamodb_table.scans.name },
-      { name = "S3_BUCKET",        value = aws_s3_bucket.reports.bucket },
+      { name = "S3_BUCKET",        value = local.reports_bucket },
       { name = "AWS_REGION",       value = var.aws_region },
       { name = "MAX_WAIT_SECONDS", value = "600" },
       { name = "ECS_CLUSTER",      value = aws_ecs_cluster.main.name },
