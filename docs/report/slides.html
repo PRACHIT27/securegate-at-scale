@@ -1,0 +1,265 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>SecureGate at Scale: Slides</title>
+<style>
+  @page { size: 13.333in 7.5in; margin: 0; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: "Segoe UI", Arial, sans-serif; color: #191919; }
+  .s { width: 13.333in; height: 7.5in; padding: 0.55in 0.75in 0.5in; position: relative; break-after: page; overflow: hidden; }
+  .s:last-child { break-after: auto; }
+  h1 { font-size: 40pt; margin: 0 0 10px; line-height: 1.1; }
+  h2 { font-size: 27pt; margin: 0 0 18px; }
+  .kicker { color: #257de0; font-weight: 700; font-size: 12pt; letter-spacing: 0.06em; text-transform: uppercase; margin-bottom: 6px; }
+  p, li { font-size: 17pt; line-height: 1.4; }
+  ul { margin: 0; padding-left: 26px; }
+  li { margin: 7px 0; }
+  .muted { color: #666; }
+  .small { font-size: 13pt; }
+  .foot { position: absolute; bottom: 0.28in; left: 0.75in; right: 0.75in; font-size: 10pt; color: #9c9c9c; display: flex; justify-content: space-between; }
+  .cols { display: flex; gap: 0.5in; align-items: flex-start; }
+  .cols > div { flex: 1; }
+  img { max-width: 100%; }
+  .big { font-size: 54pt; font-weight: 700; color: #257de0; line-height: 1; }
+  .big.o { color: #f47230; }
+  .stat { margin-bottom: 22px; }
+  .stat .lbl { font-size: 14pt; color: #666; margin-top: 4px; }
+  .flow { display: flex; align-items: center; gap: 10px; margin: 26px 0 18px; flex-wrap: nowrap; }
+  .box { border: 2px solid #257de0; border-radius: 8px; padding: 10px 12px; font-size: 13pt; text-align: center; min-width: 1.25in; background: #f4f9ff; }
+  .box b { display: block; font-size: 14pt; }
+  .box.q { border-color: #f47230; background: #fff5ef; }
+  .arrow { font-size: 20pt; color: #9c9c9c; }
+  table { border-collapse: collapse; font-size: 15pt; }
+  th, td { padding: 6px 20px 6px 0; border-bottom: 1px solid #e3e3e3; text-align: right; }
+  th { color: #666; font-weight: 600; border-bottom: 2px solid #c8c8c8; }
+  th:first-child, td:first-child { text-align: left; }
+  .pending { background: #fff6dd; border-left: 5px solid #f2a600; padding: 14px 18px; font-size: 16pt; margin-top: 18px; }
+  .title { background: #0e3d7e; color: #fff; }
+  .title .kicker { color: #84b9f3; }
+  .title .muted { color: #b6d5f8; }
+  code { font-family: Consolas, monospace; font-size: 0.85em; background: #f3f3f3; padding: 0 5px; border-radius: 3px; }
+</style>
+</head>
+<body>
+
+<section class="s title">
+  <div style="margin-top:1.6in">
+    <div class="kicker">CS6650 Final Project</div>
+    <h1>SecureGate at Scale</h1>
+    <p style="font-size:22pt;margin:0 0 40px">Does a pull-request security scanner hold up when 200 PRs land at once and workers crash mid-scan?</p>
+    <p class="muted" style="font-size:16pt">Prachit Tupe &amp; Archit Gupta · December 2026<br>github.com/PRACHIT27/securegate-at-scale</p>
+  </div>
+</section>
+
+<section class="s">
+  <div class="kicker">The problem</div>
+  <h2>A security check only works if developers trust it</h2>
+  <div class="cols">
+    <div>
+      <ul>
+        <li>SecureGate scans every PR for security mistakes and posts a pass/fail on the PR.</li>
+        <li>Our June prototype worked, tested <b>one PR at a time</b>.</li>
+        <li>Real companies don't send one PR at a time. Monday mornings and release days bring <b>bursts</b>, and machines <b>crash</b>.</li>
+        <li>If the check gets slow, loses a PR or comments twice, developers start ignoring or bypassing it.</li>
+      </ul>
+    </div>
+    <div style="flex:0.75">
+      <div class="stat"><div class="big">2</div><div class="lbl">questions we set out to answer</div></div>
+      <p class="small" style="margin:0 0 10px"><b>1.</b> How does the pipeline scale when many PRs arrive at once?</p>
+      <p class="small" style="margin:0"><b>2.</b> What happens to a PR when the worker scanning it dies?</p>
+    </div>
+  </div>
+  <div class="foot"><span>SecureGate at Scale</span><span>2</span></div>
+</section>
+
+<section class="s">
+  <div class="kicker">The system</div>
+  <h2>How a PR gets scanned</h2>
+  <div class="flow">
+    <div class="box"><b>API Gateway</b>POST /scan</div><div class="arrow">→</div>
+    <div class="box"><b>Trigger λ</b>record "pending"</div><div class="arrow">→</div>
+    <div class="box q"><b>SQS queue</b>one job per PR</div><div class="arrow">→</div>
+    <div class="box"><b>SAST workers</b>ECS Fargate<br>0.25 vCPU each</div><div class="arrow">→</div>
+    <div class="box"><b>DynamoDB</b>stream</div><div class="arrow">→</div>
+    <div class="box"><b>Severity λ</b>fast block or pentest</div>
+  </div>
+  <div class="cols">
+    <div>
+      <ul>
+        <li>Parts only talk through the <b>queue</b>, a <b>shared table</b> and <b>change events</b>. No machine runs a whole scan.</li>
+        <li>Any worker can die and the rest keep going.</li>
+      </ul>
+    </div>
+    <div>
+      <ul>
+        <li><b>Test PR:</b> a 600-file, 5 MB repo plus one vulnerable file → every PR does the same work and gets fast-blocked.</li>
+        <li>We added timestamps and counters to every scan record, so every number is per PR, not an average.</li>
+      </ul>
+    </div>
+  </div>
+  <div class="foot"><span>SecureGate at Scale</span><span>3</span></div>
+</section>
+
+<section class="s">
+  <div class="kicker">What load testing broke first</div>
+  <h2>The first 200-PR burst crashed the scanner</h2>
+  <div class="cols">
+    <div>
+      <ul>
+        <li>After each scan, the worker started the <b>next job inside the one it was finishing</b>.</li>
+        <li>Under a burst there's always a next job, so the calls nested 40 deep. Each held its findings and report in memory, and its 5 MB temp folder was never deleted.</li>
+        <li>ECS killed the 512 MB container: <code>OutOfMemoryError</code>, exit 137.</li>
+        <li><b>Fix:</b> go back to the main loop after every scan. Memory stays flat.</li>
+      </ul>
+      <p class="muted small" style="margin-top:14px">One PR at a time never triggers this, which is why the prototype looked fine.</p>
+    </div>
+    <div style="flex:0.7">
+      <div class="stat"><div class="big o">43</div><div class="lbl">scans before the worker was killed</div></div>
+      <div class="stat"><div class="big o">157 / 200</div><div class="lbl">PRs stuck with no verdict</div></div>
+      <div class="stat"><div class="big">0</div><div class="lbl">PRs lost in any run after the fix</div></div>
+    </div>
+  </div>
+  <div class="foot"><span>SecureGate at Scale</span><span>4</span></div>
+</section>
+
+<section class="s">
+  <div class="kicker">Experiment 1 · Scaling out</div>
+  <h2>More workers: almost linear, until the front door is the limit</h2>
+  <div class="cols">
+    <div style="flex:1.15"><img src="../../experiments/charts/exp1_throughput.png"></div>
+    <div>
+      <table>
+        <tr><th>Workers</th><th>Scans/min</th><th>vs ideal</th></tr>
+        <tr><td>1</td><td>25.6</td><td>—</td></tr>
+        <tr><td>5</td><td>121.6</td><td>95%</td></tr>
+        <tr><td>10</td><td>235.0</td><td>92%</td></tr>
+        <tr><td>20</td><td>433.6</td><td>85%</td></tr>
+      </table>
+      <ul class="small" style="margin-top:16px">
+        <li style="font-size:14pt">Workers share nothing but the queue, so they scale cleanly.</li>
+        <li style="font-size:14pt">At 20, the 200 PRs take 8.7 s just to <b>arrive</b> through API Gateway + Lambda. That's a third of the whole run: Amdahl's law.</li>
+      </ul>
+    </div>
+  </div>
+  <div class="foot"><span>200 PRs at once · workers running before the burst</span><span>5</span></div>
+</section>
+
+<section class="s">
+  <div class="kicker">Experiment 1 · What the developer feels</div>
+  <h2>The PR at the back of the burst waits 7 minutes with one worker</h2>
+  <div class="cols">
+    <div style="flex:1.15"><img src="../../experiments/charts/exp1_queue.png"></div>
+    <div>
+      <table>
+        <tr><th>Workers</th><th>Median wait</th><th>p95 wait</th></tr>
+        <tr><td>1</td><td>232 s</td><td>440 s</td></tr>
+        <tr><td>5</td><td>46 s</td><td>87 s</td></tr>
+        <tr><td>10</td><td>22 s</td><td>41 s</td></tr>
+        <tr><td>20</td><td>10 s</td><td>19 s</td></tr>
+      </table>
+      <ul style="margin-top:16px">
+        <li style="font-size:14pt">The backlog drains in a straight line: each worker clears about 0.43 PRs/s.</li>
+        <li style="font-size:14pt"><b>Hidden cost:</b> a worker takes 25–31 s to start. The prototype only starts one when a PR arrives, so every burst pays that first.</li>
+      </ul>
+    </div>
+  </div>
+  <div class="foot"><span>Same 200-PR runs as the previous slide</span><span>6</span></div>
+</section>
+
+<section class="s">
+  <div class="kicker">Experiment 2 · Crashes</div>
+  <h2>What happens to a PR when its worker dies?</h2>
+  <div class="cols">
+    <div>
+      <ul>
+        <li>A worker takes a job → SQS <b>hides</b> it from other workers for the <b>visibility timeout</b>.</li>
+        <li>Worker finishes → deletes the job.</li>
+        <li>Worker dies → the job reappears after the timeout and someone else picks it up.</li>
+        <li>That's <b>at-least-once</b> delivery. The timeout decides how a crash feels.</li>
+      </ul>
+    </div>
+    <div>
+      <p style="margin-top:0"><b>The trade-off</b></p>
+      <ul>
+        <li><b>Long timeout:</b> a PR on a dead worker waits a long time.</li>
+        <li><b>Shorter than a scan:</b> SQS thinks healthy workers died, and the same PR gets scanned twice.</li>
+      </ul>
+      <p class="muted small" style="margin-top:18px">Each run: 100 PRs, 5 workers, 2 killed 15 s in. Timeouts 600 (prototype), 120, 30, 5 and 2 s. A normal scan takes ~2.3 s.</p>
+    </div>
+  </div>
+  <div class="foot"><span>SecureGate at Scale</span><span>7</span></div>
+</section>
+
+<section class="s">
+  <div class="kicker">Experiment 2 · Results</div>
+  <h2>Nothing lost. The timeout only moves who pays.</h2>
+  <img src="../../experiments/charts/exp2_tradeoff.png" style="max-height:3.6in">
+  <div class="cols" style="margin-top:6px">
+    <div><p class="small" style="margin:0"><b>600 s:</b> two developers waited 11 min, everyone else 25 s.</p></div>
+    <div><p class="small" style="margin:0"><b>5 s:</b> recovery barely visible, zero duplicates.</p></div>
+    <div><p class="small" style="margin:0"><b>2 s:</b> 18 PRs scanned twice, 16 told twice. Nothing had even crashed.</p></div>
+  </div>
+  <div class="foot"><span>Fix: timeout just above the slowest scan, heartbeat long scans, idempotent verdicts</span><span>8</span></div>
+</section>
+
+<section class="s">
+  <div class="kicker">Experiment 3 · Archit</div>
+  <h2>Few big workers or many small ones?</h2>
+  <ul>
+    <li>Same 4 vCPU total: 16 × 0.25 vs. 8 × 0.5 vs. 4 × 1 vCPU.</li>
+    <li>Bigger workers finish each scan faster but cost more per hour. The scanner is single-threaded, and S3 download/upload don't speed up with CPU.</li>
+    <li>Measured: time to clear 200 PRs, p95 wait, Fargate cost per 1,000 scans.</li>
+  </ul>
+  <div class="pending">Chart and results to be added from Archit's runs.</div>
+  <div class="foot"><span>SecureGate at Scale</span><span>9</span></div>
+</section>
+
+<section class="s">
+  <div class="kicker">Experiment 4 · Archit</div>
+  <h2>The same commit pushed three times</h2>
+  <ul>
+    <li>The trigger checks for a finished scan of the same commit and returns the cached verdict.</li>
+    <li>That's <b>check-then-act</b>: copies that arrive before the first scan finishes all miss the cache. A race condition.</li>
+    <li>100 commits × 3 copies, sent 0 s, 5 s and 60 s apart.</li>
+  </ul>
+  <div class="pending">Chart and results to be added from Archit's runs.</div>
+  <div class="foot"><span>SecureGate at Scale</span><span>10</span></div>
+</section>
+
+<section class="s">
+  <div class="kicker">Takeaways</div>
+  <h2>What we learned, and what we'd build next</h2>
+  <div class="cols">
+    <div>
+      <p style="margin-top:0"><b>Learned</b></p>
+      <ul>
+        <li>Load testing finds bugs that one-at-a-time testing never will.</li>
+        <li>Queue + stateless workers scale almost linearly, until the part you didn't scale takes over.</li>
+        <li>At-least-once means you choose between waiting and duplicates, unless the last step is idempotent.</li>
+        <li>Measure per request. Averages and approximate metrics hid what was going on.</li>
+      </ul>
+    </div>
+    <div>
+      <p style="margin-top:0"><b>Next</b></p>
+      <ul>
+        <li>Autoscale on queue depth, with a small warm pool.</li>
+        <li>Extend the visibility timeout while a scan runs.</li>
+        <li>One conditional write claims each verdict.</li>
+        <li>Load-test the pentest stage, likely the next bottleneck and the biggest cost.</li>
+      </ul>
+    </div>
+  </div>
+  <div class="foot"><span>SecureGate at Scale</span><span>11</span></div>
+</section>
+
+<section class="s title">
+  <div style="margin-top:2in">
+    <div class="kicker">Thank you</div>
+    <h1>Questions?</h1>
+    <p class="muted" style="font-size:18pt">Code, raw per-PR results and the full report:<br>github.com/PRACHIT27/securegate-at-scale</p>
+  </div>
+</section>
+
+</body>
+</html>
