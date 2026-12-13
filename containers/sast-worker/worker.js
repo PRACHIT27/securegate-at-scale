@@ -5,6 +5,7 @@ import { S3Client, PutObjectCommand, GetObjectCommand } from "@aws-sdk/client-s3
 import { scanDirectory } from "./scanner.js";
 import fs from "fs";
 import path from "path";
+import os from "os";
 import { createWriteStream } from "fs";
 import { pipeline } from "stream/promises";
 
@@ -16,6 +17,8 @@ const QUEUE_URL    = process.env.QUEUE_URL;
 const DYNAMO_TABLE = process.env.DYNAMODB_TABLE;
 const S3_BUCKET    = process.env.S3_BUCKET;
 const MAX_WAIT     = parseInt(process.env.MAX_WAIT_SECONDS || "600");
+const VISIBILITY   = parseInt(process.env.VISIBILITY_TIMEOUT || "600");
+const WORKER_ID    = os.hostname();
 
 // ── POLL SQS ─────────────────────────────────────────────────────
 
@@ -24,7 +27,7 @@ async function pollQueue() {
     QueueUrl:            QUEUE_URL,
     MaxNumberOfMessages: 1,
     WaitTimeSeconds:     20,
-    VisibilityTimeout:   600
+    VisibilityTimeout:   VISIBILITY
   }));
   return result.Messages?.[0] || null;
 }
@@ -163,7 +166,13 @@ async function processScan(message) {
 
   console.log(`Processing SAST scan — scanId: ${scanId}, sha: ${sha}`);
 
-  await updateDynamo(scanId, { status: "sast_running" });
+  await dynamo.send(new UpdateCommand({
+    TableName:                 DYNAMO_TABLE,
+    Key:                       { scanId },
+    UpdateExpression:          "SET #s = :s, sastStartedAt = :t, lastWorker = :w ADD sastAttempts :one, workers :ws",
+    ExpressionAttributeNames:  { "#s": "status" },
+    ExpressionAttributeValues: { ":s": "sast_running", ":t": Date.now(), ":w": WORKER_ID, ":one": 1, ":ws": new Set([WORKER_ID]) }
+  }));
 
   let sourceDir;
   try {
@@ -212,6 +221,7 @@ async function processScan(message) {
   // Write sast_complete — triggers Severity Check Lambda via DynamoDB stream
   await updateDynamo(scanId, {
     status:      "sast_complete",
+    sastDoneAt:  Date.now(),
     highCount:   summary.high,
     mediumCount: summary.medium,
     lowCount:    summary.low
@@ -223,7 +233,8 @@ async function processScan(message) {
   const peek = await sqs.send(new ReceiveMessageCommand({
     QueueUrl:            QUEUE_URL,
     MaxNumberOfMessages: 1,
-    WaitTimeSeconds:     2
+    WaitTimeSeconds:     2,
+    VisibilityTimeout:   VISIBILITY
   }));
 
   if (peek.Messages?.length > 0) {

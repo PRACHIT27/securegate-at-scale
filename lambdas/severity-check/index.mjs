@@ -71,7 +71,7 @@ export const handler = async (event) => {
       await dynamo.send(new UpdateCommand({
         TableName: process.env.DYNAMODB_TABLE,
         Key: { scanId },
-        UpdateExpression: 'SET #os = :os, #fb = :fb, #s = :s',
+        UpdateExpression: 'SET #os = :os, #fb = :fb, #s = :s, completedAt = :t',
         ExpressionAttributeNames: {
           '#os': 'overall_status',
           '#fb': 'fastBlock',
@@ -80,7 +80,8 @@ export const handler = async (event) => {
         ExpressionAttributeValues: {
           ':os': 'failed',
           ':fb': true,
-          ':s':  'complete'
+          ':s':  'complete',
+          ':t':  Date.now()
         }
       }));
 
