@@ -1,0 +1,108 @@
+﻿<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>SecureGate at Scale: Experiments Report</title>
+<style>
+  @page { size: Letter; margin: 0.6in 0.65in; }
+  * { box-sizing: border-box; }
+  body { font-family: "Segoe UI", Arial, sans-serif; font-size: 10pt; line-height: 1.38; color: #191919; margin: 0; }
+  h1 { font-size: 17pt; margin: 0 0 2px; }
+  .sub { color: #666; font-size: 9.5pt; margin-bottom: 10px; }
+  h2 { font-size: 12.5pt; margin: 14px 0 4px; padding-bottom: 2px; border-bottom: 1.5px solid #257de0; }
+  h3 { font-size: 10.5pt; margin: 9px 0 3px; }
+  p { margin: 3px 0 6px; }
+  ul { margin: 3px 0 6px; padding-left: 18px; }
+  li { margin: 1px 0; }
+  table { border-collapse: collapse; margin: 4px 0 8px; font-size: 9pt; }
+  th, td { border-bottom: 1px solid #e3e3e3; padding: 2px 9px 2px 0; text-align: right; }
+  th { color: #666; font-weight: 600; border-bottom: 1.5px solid #c8c8c8; }
+  th:first-child, td:first-child { text-align: left; }
+  figure { margin: 4px 0 8px; text-align: center; break-inside: avoid; }
+  figure img { max-width: 100%; }
+  figcaption { font-size: 8.5pt; color: #666; margin-top: 1px; }
+  .row { display: flex; gap: 10px; break-inside: avoid; }
+  .row figure { flex: 1; }
+  .pending { background: #fff6dd; border-left: 3px solid #f2a600; padding: 5px 9px; margin: 6px 0; }
+  .note { color: #666; font-size: 9pt; }
+  .k { font-weight: 600; }
+  .brk { break-before: page; }
+  code { font-family: Consolas, monospace; font-size: 8.8pt; background: #f3f3f3; padding: 0 3px; border-radius: 2px; }
+</style>
+</head>
+<body>
+
+<h1>SecureGate at Scale: Experiments Report</h1>
+<div class="sub">CS6650 Final Project · Prachit Tupe &amp; Archit Gupta · December 2026 · <code>github.com/PRACHIT27/securegate-at-scale</code></div>
+
+<h2>The system and what we wanted to find out</h2>
+<p>SecureGate scans every pull request for security problems. A PR's source lands in S3 and <code>POST /scan</code> goes through API Gateway to a trigger Lambda, which writes a <em>pending</em> record to DynamoDB and puts a job on an SQS queue. A pool of SAST workers on ECS Fargate (0.25 vCPU, 512 MB each) pulls jobs, scans the code and writes <em>sast_complete</em>. A DynamoDB stream then fires a severity-check Lambda, which fast-blocks the PR if it has 3 or more HIGH findings, or otherwise starts the live pentest stage.</p>
+<p>The prototype we started from had only been tested one PR at a time. At a company, PRs come in bursts (Monday mornings, release days), and machines crash. We wanted to measure two things: <span class="k">how the pipeline scales when many PRs arrive at once</span>, and <span class="k">what happens to PRs when a worker dies mid-scan</span>.</p>
+<p><span class="k">Setup used in every run.</span> Each PR is a copy of the same synthetic repo: 600 JavaScript files (about 5 MB) plus one deliberately vulnerable file with 25 HIGH findings. So every scan does the same work and takes the fast-block path. A Python runner (<code>experiments/run_experiment.py</code>) uploads the zips, starts W workers and waits until they're running, fires all PRs at the API from 20 threads, optionally kills workers, and then reads per-scan timestamps the worker and Lambda write to DynamoDB. "PR wait" is the time from submitting a PR to its verdict being written.</p>
+
+<h3>What load testing broke first</h3>
+<p>Our first 200-PR burst crashed the scanner. After each scan, the worker checked the queue and processed the next job <em>inside</em> the function that was still finishing the last one. Under a burst there's always a next job, so the calls nested, each level holding its scan's findings and HTML report in memory, and the cleanup of its 5 MB temp folder was skipped. After 43 scans ECS killed the container (<code>OutOfMemoryError</code>, exit 137), and <span class="k">157 of 200 PRs were stuck</span>: no worker was left, and the jobs the dead worker had finished were never deleted from the queue. One PR at a time never triggers this, which is why the prototype looked fine. We changed the worker to return to its main loop after every scan; memory now stays flat. All results below are after this fix.</p>
+
+<h2>Experiment 1: Scaling out SAST workers</h2>
+<p><span class="k">Purpose and trade-off.</span> Can we keep developers' wait short during a burst just by adding workers, and where does that stop working? More workers cost more per hour; the question is whether they buy a proportional drop in wait, or whether something shared (API Gateway, the trigger Lambda, DynamoDB, SQS) becomes the bottleneck. This is Amdahl's law in practice: the part of the pipeline you don't scale caps the speed-up.</p>
+<p><span class="k">Setup.</span> 200 PRs submitted as fast as possible; 1, 5, 10 and 20 workers, started and running before the burst so start-up time is measured separately.</p>
+
+<table>
+<tr><th>Workers</th><th>Backlog cleared</th><th>Scans / min</th><th>Speed-up (ideal)</th><th>Median PR wait</th><th>p95 PR wait</th><th>Lost</th><th>Worker start-up</th></tr>
+<tr><td>1</td><td>469 s</td><td>25.6</td><td>1.0× (1×)</td><td>232 s</td><td>440 s</td><td>0</td><td>25 s</td></tr>
+<tr><td>5</td><td>99 s</td><td>121.6</td><td>4.8× (5×)</td><td>46 s</td><td>87 s</td><td>0</td><td>31 s</td></tr>
+<tr><td>10</td><td>51 s</td><td>235.0</td><td>9.2× (10×)</td><td>22 s</td><td>41 s</td><td>0</td><td>31 s</td></tr>
+<tr><td>20</td><td>28 s</td><td>433.6</td><td>16.9× (20×)</td><td>10 s</td><td>19 s</td><td>0</td><td>27 s</td></tr>
+</table>
+
+<div class="row">
+<figure><img src="../../experiments/charts/exp1_throughput.png"><figcaption>Fig. 1. Measured throughput vs. perfect linear scaling from the 1-worker run.</figcaption></figure>
+<figure><img src="../../experiments/charts/exp1_queue.png"><figcaption>Fig. 2. PRs waiting or being scanned over time, from per-scan timestamps.</figcaption></figure>
+</div>
+
+<p><span class="k">Analysis.</span> Scaling is almost linear up to 10 workers (92–95% of ideal). That's what the design should give: workers share nothing but the queue, each does its own download, scan and upload, and SQS hands each job to exactly one waiting worker. The backlog in Fig. 2 drains in a straight line whose slope is set by the worker count: a single worker clears about 0.43 PRs per second, so a PR at the back of a 200-PR burst waits over 7 minutes for its verdict. At 20 workers we reach 85% of ideal. The workers aren't the limit here: it took 8.7 s just to submit the 200 PRs through API Gateway and the trigger Lambda, so the burst was still arriving while 20 workers sat ready, and with the whole backlog gone in 28 s, that arrival window is about a third of the total. Past this point, adding workers helps less than speeding up the front of the pipeline (more submit concurrency, more trigger Lambda concurrency).</p>
+<p>The table hides one more cost: worker start-up took 25–31 s. We started workers before the burst. The prototype only starts a worker when a PR arrives, so in practice every burst would pay that half-minute before the first scan. Keeping a small warm pool or scaling on queue depth matters as much as the pool's size.</p>
+<p><span class="k">Conclusion.</span> For this workload, horizontal scaling works and is cheap to reason about: wait ≈ backlog ÷ (workers × 0.43 PRs/s), until submission itself becomes the bottleneck at around 20 workers.</p>
+<p><span class="k">Limitations.</span> One run per setting, so we can't put error bars on the numbers. Every PR is the same size and takes the fast-block path, so the pentest stage, which starts a container per PR, isn't loaded. Workers were sized and started by hand, not autoscaled. Submission came from one laptop over home internet, which is part of the 8.7 s arrival window.</p>
+
+<h2>Experiment 2: Worker crashes and the SQS visibility timeout</h2>
+<p><span class="k">Purpose and trade-off.</span> When a worker takes a job, SQS hides it from other workers for the <em>visibility timeout</em>. If the worker dies, the job reappears only after the timeout and another worker picks it up. So SQS gives at-least-once delivery, and the timeout decides how that failure feels. A long timeout means a PR on a crashed worker waits a long time. A timeout shorter than a normal scan means SQS hands out jobs that are still being worked on, so the same PR is scanned twice and gets two verdicts. The prototype used 600 s. We wanted to find where the sweet spot is and whether any setting loses a PR.</p>
+<p><span class="k">Setup.</span> 100 PRs, 5 workers, and 15 s into each run 2 workers are stopped by ECS (a hard kill, no graceful shutdown). Repeated with timeouts of 600, 120, 30, 5 and 2 s. A normal scan takes about 2.3 s on these workers. The worker records each processing attempt, and the severity Lambda counts how many times a verdict is written per PR.</p>
+
+<table>
+<tr><th>Visibility timeout</th><th>Completed</th><th>Lost</th><th>PRs processed &gt;1 time</th><th>Duplicate verdicts</th><th>Slowest PR</th><th>Median PR wait</th></tr>
+<tr><td>600 s (prototype)</td><td>100</td><td>0</td><td>2</td><td>0</td><td>648 s</td><td>25 s</td></tr>
+<tr><td>120 s</td><td>100</td><td>0</td><td>2</td><td>0</td><td>168 s</td><td>30 s</td></tr>
+<tr><td>30 s</td><td>100</td><td>0</td><td>2</td><td>0</td><td>75 s</td><td>24 s</td></tr>
+<tr><td>5 s</td><td>100</td><td>0</td><td>1</td><td>0</td><td>49 s</td><td>24 s</td></tr>
+<tr><td>2 s</td><td>100</td><td>0</td><td>18</td><td>16</td><td>57 s</td><td>27 s</td></tr>
+</table>
+
+<figure><img src="../../experiments/charts/exp2_tradeoff.png" style="max-width:92%"><figcaption>Fig. 3. Left: wait of the slowest PR, which is always one held by a killed worker. Right: PRs that received two verdicts.</figcaption></figure>
+<figure><img src="../../experiments/charts/exp2_recovery.png"><figcaption>Fig. 4. Every PR in each run. Orange diamonds were processed more than once. At 2 s they appear throughout the run, not just around the kill.</figcaption></figure>
+
+<p><span class="k">Analysis.</span> No setting lost a PR: every job held by a killed worker came back and was finished by a survivor, which is the guarantee SQS gives. What changes is who pays for the crash. With the prototype's 600 s, two developers waited almost 11 minutes while everyone else waited about 25 s, and the slowest PR's wait falls almost exactly with the timeout (168 s at 120 s, 75 s at 30 s). At 5 s, recovery was barely visible. At 2 s, below the 2.3 s scan time, the failure mode flips: 18 PRs were scanned twice and 16 got two verdicts, all over the run (Fig. 4), not just near the kill. Nothing had crashed for most of them; SQS simply assumed the workers had. That's 18% wasted work, and in production 16 PRs with two comments and two status updates. Throughput also dropped (95.7 vs. 109.4 scans/min at 5 s).</p>
+<p><span class="k">Conclusion.</span> Set the visibility timeout a little above the slowest normal scan, not far above it. For our workload, 5–30 s gives fast recovery with no duplicates; 600 s just makes crash victims wait. Since real repos vary in size, a fixed short timeout is risky. Better: keep a moderate timeout and have the worker extend it (<code>ChangeMessageVisibility</code>) while a scan is still going, and make the verdict step idempotent, so a duplicate scan can't produce a duplicate comment. Our severity Lambda already keeps the first <code>completedAt</code> with <code>if_not_exists</code>; the next step is to skip posting when a verdict exists.</p>
+<p><span class="k">Limitations.</span> Only 2 kills per run, so the recovery numbers rest on 1–2 PRs each. In the 5 s run one killed worker was between jobs, so only 1 PR needed recovery. Kills were ECS stops at a fixed time; we didn't test network partitions or a worker that hangs instead of dying. One run per setting, and scan time is fixed by the synthetic repo.</p>
+
+<h2>Experiment 3: Scale up vs. scale out (Archit)</h2>
+<p><span class="k">Purpose and trade-off.</span> For the same total CPU, is it better to run a few big workers or many small ones? Bigger workers finish each scan faster but cost more per hour; many small ones run in parallel but each scan is slower. The scanner is single-threaded Node, and the download, unzip and upload steps don't speed up with CPU, so we don't expect a 4× bigger worker to be 4× faster.</p>
+<p><span class="k">Setup.</span> 200 PRs; 4 vCPU in total, split as 16 × 0.25 vCPU, 8 × 0.5 vCPU and 4 × 1 vCPU. Measured: time to clear the burst, p95 PR wait, and Fargate cost per 1,000 scans.</p>
+<div class="pending">Results, chart, analysis and limitations to be added from Archit's runs.</div>
+
+<h2>Experiment 4: Duplicate pushes and the commit cache (Archit)</h2>
+<p><span class="k">Purpose and trade-off.</span> CI re-runs and force-pushes send the same commit more than once. The trigger Lambda checks DynamoDB for a finished scan of the same commit and returns the cached result. But that's a check-then-act: two submissions that arrive before the first scan finishes both miss the cache and both get scanned. That's a race condition, and it costs extra scans and duplicate verdicts.</p>
+<p><span class="k">Setup.</span> 100 commits, each submitted 3 times, with 0 s, 5 s and 60 s between copies; 5 workers. Measured: share of copies served from cache vs. re-scanned, and extra scans per commit.</p>
+<div class="pending">Results, chart, analysis and limitations to be added from Archit's runs.</div>
+
+<h2>What we'd do next</h2>
+<ul>
+<li><span class="k">Autoscale on queue depth</span> instead of the prototype's "one worker if none is running", with a small warm pool to hide the 25–31 s start-up.</li>
+<li><span class="k">Heartbeat long scans</span> by extending the visibility timeout while a scan runs, so the timeout can stay short without duplicates.</li>
+<li><span class="k">Make verdicts idempotent end to end</span>: one conditional write claims the verdict, and only that write posts to GitHub.</li>
+<li><span class="k">Load the pentest stage</span>, which starts a container per PR and is likely the next bottleneck and the biggest cost.</li>
+</ul>
+<p class="note">All code, raw per-scan CSVs and chart scripts are in <code>experiments/</code>. Each run's folder has <code>scans.csv</code> (one row per PR), <code>queue.csv</code> and <code>summary.json</code>. The pre-fix crash run is in <code>experiments/results-bug/</code>.</p>
+
+</body>
+</html>
