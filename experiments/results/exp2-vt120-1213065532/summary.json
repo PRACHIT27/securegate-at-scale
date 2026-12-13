@@ -1,0 +1,20 @@
+{
+  "run_id": "exp2-vt120-1213065532",
+  "scans": 100,
+  "workers": 5,
+  "visibility_s": 120,
+  "killed": 2,
+  "kill_after_s": 15.0,
+  "cold_start_s": 31.5,
+  "submit_s": 6.5,
+  "submit_errors": 0,
+  "completed": 100,
+  "lost": 0,
+  "makespan_s": 171.305,
+  "throughput_per_min": 35.0,
+  "p50_s": 30.3,
+  "p95_s": 53.97,
+  "p99_s": 167.78,
+  "retried_scans": 2,
+  "duplicate_completions": 0
+}

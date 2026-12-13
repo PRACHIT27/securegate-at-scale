@@ -1,0 +1,20 @@
+{
+  "run_id": "exp1-w20-1213063834",
+  "scans": 200,
+  "workers": 20,
+  "visibility_s": 600,
+  "killed": 0,
+  "kill_after_s": null,
+  "cold_start_s": 26.6,
+  "submit_s": 8.7,
+  "submit_errors": 0,
+  "completed": 200,
+  "lost": 0,
+  "makespan_s": 27.676,
+  "throughput_per_min": 433.6,
+  "p50_s": 10.18,
+  "p95_s": 19.48,
+  "p99_s": 20.04,
+  "retried_scans": 0,
+  "duplicate_completions": 0
+}

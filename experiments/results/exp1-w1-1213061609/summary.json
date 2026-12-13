@@ -1,0 +1,20 @@
+{
+  "run_id": "exp1-w1-1213061609",
+  "scans": 200,
+  "workers": 1,
+  "visibility_s": 600,
+  "killed": 0,
+  "kill_after_s": null,
+  "cold_start_s": 24.6,
+  "submit_s": 10.0,
+  "submit_errors": 0,
+  "completed": 200,
+  "lost": 0,
+  "makespan_s": 469.144,
+  "throughput_per_min": 25.6,
+  "p50_s": 231.63,
+  "p95_s": 440.06,
+  "p99_s": 457.33,
+  "retried_scans": 0,
+  "duplicate_completions": 0
+}

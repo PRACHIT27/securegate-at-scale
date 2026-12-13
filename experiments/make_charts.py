@@ -79,7 +79,7 @@ def exp1():
     ax.plot(ws, [base * w for w in ws], color=GRAY, linestyle=(0, (4, 3)), linewidth=1.5)
     ax.plot(ws, tput, color=BLUE, marker="o", markersize=7, markeredgecolor="white", markeredgewidth=2)
     for w, t in zip(ws, tput):
-        ax.annotate(f"{t:.0f}", (w, t), xytext=(0, -16), textcoords="offset points",
+        ax.annotate(f"{t:.0f}", (w, t), xytext=(-14, 8) if w == ws[0] else (0, -16), textcoords="offset points",
                     ha="center", fontsize=9, color=INK)
     label_end(ax, ws[-1], base * ws[-1], "perfect scaling", INK2)
     label_end(ax, ws[-1], tput[-1], "measured", INK)
@@ -108,15 +108,15 @@ def exp1():
 
     fig, ax = plt.subplots(figsize=(6.4, 3.6))
     for (w, s, scans, queue), color in zip(rows, BLUE_RAMP):
-        t = [float(q["t_s"]) for q in queue]
-        depth = [int(q["visible"]) + int(q["in_flight"]) for q in queue]
-        ax.plot(t, depth, color=color)
-        peak = max(range(len(depth)), key=lambda i: depth[i]) if depth else 0
-        ax.annotate(f"{w} worker{'s' if w > 1 else ''}", (t[peak], depth[peak]),
-                    xytext=(4, 6), textcoords="offset points", fontsize=9, color=INK)
+        spans = [(float(r["submit_s"]), float(r["complete_s"]) if r["complete_s"] else float("inf")) for r in scans]
+        end = max(c for _, c in spans if c != float("inf"))
+        t = [i * 0.5 for i in range(int(end * 2) + 4)]
+        depth = [sum(1 for a, c in spans if a <= x < c) for x in t]
+        ax.plot(t, depth, color=color, label=f"{w} worker{'s' if w > 1 else ''}: cleared in {end:.0f}s")
     ax.set_xlabel("seconds since the burst started")
     ax.set_ylabel("scans waiting or in progress")
     ax.set_title("Queue backlog drains faster with more workers")
+    ax.legend(frameon=False, fontsize=9, loc="upper right")
     ax.set_ylim(bottom=0)
     ax.set_xlim(left=0)
     fig.savefig(CHARTS / "exp1_queue.png")
@@ -132,7 +132,7 @@ def exp1():
 
 def exp2():
     runs = []
-    for v in (600, 120, 30, 5):
+    for v in (600, 120, 30, 5, 2):
         run = latest(f"exp2-vt{v}")
         if run:
             runs.append((v, *load(run)))
@@ -153,14 +153,14 @@ def exp2():
         ax.set_xlabel("submitted at (s)")
         ax.set_yscale("log")
     axes[0].set_ylabel("submit to verdict (s, log)")
-    fig.suptitle("Scans caught on a crashed worker wait out the visibility timeout",
+    fig.suptitle("Scans held by a killed worker wait out the visibility timeout",
                  x=0.01, ha="left", fontsize=11, fontweight="bold", color=INK)
     from matplotlib.lines import Line2D
     fig.legend(handles=[
         Line2D([], [], marker="o", linestyle="", color=BLUE, label="processed once"),
-        Line2D([], [], marker="D", linestyle="", color=ORANGE, label="retried after crash"),
+        Line2D([], [], marker="D", linestyle="", color=ORANGE, label="processed more than once"),
     ], loc="upper right", frameon=False, fontsize=9, ncol=2)
-    fig.tight_layout(rect=(0, 0, 1, 0.9))
+    fig.tight_layout(rect=(0, 0, 1, 0.86))
     fig.savefig(CHARTS / "exp2_recovery.png")
     plt.close(fig)
 
@@ -170,20 +170,22 @@ def exp2():
     fig, (a1, a2) = plt.subplots(1, 2, figsize=(9.6, 3.2))
     bars = a1.bar(vts, recovery, color=BLUE, width=0.6)
     a1.bar_label(bars, labels=[f"{x:.0f}s" for x in recovery], fontsize=9, color=INK, padding=2)
-    a1.set_title("Slowest recovered scan", fontsize=10)
+    a1.set_title("Slowest PR (a scan held by a killed worker)", fontsize=10, pad=14)
+    a1.set_ylim(0, max(recovery) * 1.15)
     a1.set_xlabel("visibility timeout (s)")
     a1.set_ylabel("submit to verdict (s)")
-    retried = [r[1]["retried_scans"] for r in runs]
-    bars = a2.bar(vts, retried, color=ORANGE, width=0.6)
-    a2.bar_label(bars, labels=[str(x) for x in retried], fontsize=9, color=INK, padding=2)
-    a2.set_title("Scans processed more than once", fontsize=10)
+    dupes = [r[1]["duplicate_completions"] for r in runs]
+    bars = a2.bar(vts, dupes, color=ORANGE, width=0.6)
+    a2.bar_label(bars, labels=[str(x) for x in dupes], fontsize=9, color=INK, padding=2)
+    a2.set_title("Duplicate verdicts (a PR told twice)", fontsize=10, pad=14)
+    a2.set_ylim(0, max(max(dupes), 1) * 1.2)
     a2.set_xlabel("visibility timeout (s)")
     a2.set_ylabel("scans")
     for a in (a1, a2):
         a.grid(axis="x", visible=False)
     fig.suptitle("Short timeouts recover fast but re-run work",
                  x=0.01, ha="left", fontsize=11, fontweight="bold", color=INK)
-    fig.tight_layout(rect=(0, 0, 1, 0.92))
+    fig.tight_layout(rect=(0, 0, 1, 0.9))
     fig.savefig(CHARTS / "exp2_tradeoff.png")
     plt.close(fig)
 
