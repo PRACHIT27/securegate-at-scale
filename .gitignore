@@ -24,3 +24,4 @@ Thumbs.db
 terraform/lambdas.zip
 *.tfstate.*.backup
 terraform/*.log
+handoff/
