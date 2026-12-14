@@ -22,6 +22,12 @@ variable "pentest_skip_threshold" {
   default     = 3
 }
 
+variable "trigger_claim_commit" {
+  description = "Trigger Lambda claims each commit with a conditional write, so repeat pushes of a commit that is still being scanned don't queue a second scan (Experiment 4 fix)"
+  type        = bool
+  default     = false
+}
+
 variable "sqs_visibility_timeout_sast" {
   description = "SQS visibility timeout in seconds for SAST queue (should exceed max scan time)"
   type        = number

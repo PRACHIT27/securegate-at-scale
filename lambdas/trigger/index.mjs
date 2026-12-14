@@ -7,6 +7,15 @@ const dynamo = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const sqs    = new SQSClient({});
 const ecs    = new ECSClient({});
 
+// Duplicate-push fix (Experiment 4), off unless CLAIM_COMMIT=true.
+// The cache check below is check-then-act: two pushes of the same commit that
+// arrive before the first scan finishes both miss it and both queue a scan.
+// With the flag on, the pending record is written with a conditional put, so
+// only the first request claims the commit and queues a scan.
+const CLAIM_COMMIT        = process.env.CLAIM_COMMIT === 'true';
+// A claim this old is treated as abandoned (its scan died), so the commit can be scanned again.
+const STALE_CLAIM_SECONDS = parseInt(process.env.STALE_CLAIM_SECONDS || '900');
+
 // Check if a Fargate task family is already running and not about to timeout
 // Returns true if we should spawn a new worker, false if existing one is fine
 async function shouldSpawnWorker(family, cluster) {
@@ -138,7 +147,7 @@ export const handler = async (event) => {
 
   // ── Write pending scan record ────────────────────────────────
   console.log('Writing pending scan record to DynamoDB');
-  await dynamo.send(new PutCommand({
+  const pending = {
     TableName: process.env.DYNAMODB_TABLE,
     Item: {
       scanId:      commitSha,
@@ -151,7 +160,37 @@ export const handler = async (event) => {
       timestamp:   new Date().toISOString(),
       expiresAt:   Math.floor(Date.now() / 1000) + (30 * 24 * 60 * 60)
     }
-  }));
+  };
+  if (CLAIM_COMMIT) {
+    // Claim only a new commit, a finished scan whose threshold has changed, or an abandoned claim
+    pending.ConditionExpression =
+      'attribute_not_exists(scanId) OR ((#s = :complete OR #os = :complete) AND #thr <> :thr) OR #ts < :stale';
+    pending.ExpressionAttributeNames  = { '#s': 'status', '#os': 'overall_status', '#thr': 'threshold', '#ts': 'timestamp' };
+    pending.ExpressionAttributeValues = {
+      ':complete': 'complete',
+      ':thr':      threshold,
+      ':stale':    new Date(Date.now() - STALE_CLAIM_SECONDS * 1000).toISOString()
+    };
+  }
+  try {
+    await dynamo.send(new PutCommand(pending));
+  } catch (err) {
+    if (err.name !== 'ConditionalCheckFailedException') throw err;
+    const current = await dynamo.send(new GetCommand({
+      TableName: process.env.DYNAMODB_TABLE,
+      Key: { scanId: commitSha }
+    }));
+    const finished = current.Item?.status === 'complete' || current.Item?.overall_status === 'complete';
+    console.log(`Commit ${commitSha} already claimed (${current.Item?.status}) — not queuing another scan`);
+    return {
+      statusCode: 200,
+      body: JSON.stringify({
+        scanId:  commitSha,
+        status:  finished ? 'cached' : 'in_progress',
+        message: finished ? 'Scan already completed for this commit' : 'Scan already in progress for this commit'
+      })
+    };
+  }
 
   // ── Push to SAST queue only ──────────────────────────────────
   console.log('Queuing SAST job on SQS');
