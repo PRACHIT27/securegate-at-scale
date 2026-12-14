@@ -303,7 +303,7 @@ def exp4():
     a1.set_ylabel("% of repeat pushes")
     a1.set_xlabel("gap between pushes of the same commit")
     a1.set_ylim(0, 100)
-    a1.legend(frameon=False, fontsize=8, loc="upper center", bbox_to_anchor=(0.5, -0.3), ncol=2)
+    fig.legend(*a1.get_legend_handles_labels(), loc="lower center", frameon=False, fontsize=8, ncol=3)
     extra = [x["extra_scans"] for x in s]
     bars = a2.bar(labels, extra, 0.6, color=ORANGE)
     a2.bar_label(bars, labels=[str(v) for v in extra], fontsize=9, color=INK, padding=2)
@@ -316,19 +316,21 @@ def exp4():
         ax.tick_params(axis="x", labelsize=8)
     fig.suptitle("The commit cache only helps once the first scan has finished",
                  x=0.01, ha="left", fontsize=11, fontweight="bold", color=INK)
-    fig.tight_layout(rect=(0, 0, 1, 0.9))
+    fig.tight_layout(rect=(0, 0.07, 1, 0.9))
     fig.savefig(CHARTS / "exp4_cache.png")
     plt.close(fig)
 
     with open(CHARTS / "exp4_table.csv", "w", newline="") as f:
         w = csv.writer(f)
         w.writerow(["run", "gap_s", "commits", "pushes_per_commit", "submissions", "repeat_pushes", "cached",
-                    "skipped_in_progress", "scanned_again", "cache_hit_pct", "scans_logged", "extra_scans",
+                    "skipped_in_progress", "scanned_again", "cache_hit_pct", "repeats_avoided_pct", "scans_logged", "extra_scans",
                     "verdicts_logged", "extra_verdicts", "db_attempts", "db_completions", "lost"])
         for name, _, x, _, _ in rows:
             w.writerow([name, x["repeat_gap_s"], x["scans"], x["repeat"], x["submissions"], x["duplicate_copies"],
                         x["cached"], x["in_progress"], x["extra_queued"],
-                        round(100 * x["cached"] / x["duplicate_copies"], 1), x["scans_logged"], x["extra_scans"],
+                        round(100 * x["cached"] / x["duplicate_copies"], 1),
+                        round(100 * (x["cached"] + x["in_progress"]) / x["duplicate_copies"], 1),
+                        x["scans_logged"], x["extra_scans"],
                         x["verdicts_logged"], x["extra_verdicts"], x["db_attempts"], x["db_completions"], x["lost"]])
 
 
