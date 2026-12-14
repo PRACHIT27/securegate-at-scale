@@ -1,0 +1,4 @@
+run,gap_s,commits,pushes_per_commit,submissions,repeat_pushes,cached,skipped_in_progress,scanned_again,cache_hit_pct,scans_logged,extra_scans,verdicts_logged,extra_verdicts,db_attempts,db_completions,lost
+exp4-gap0,0.0,100,3,300,200,0,0,200,0.0,300,200,300,200,295,300,0
+exp4-gap5,5.0,100,3,300,200,21,0,179,10.5,279,179,279,179,270,279,0
+exp4-gap60,60.0,100,3,300,200,200,0,0,100.0,100,0,100,0,100,100,0
