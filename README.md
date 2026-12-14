@@ -75,7 +75,34 @@ SQS never lost a scan, but a PR stuck on a dead worker waits out the whole timeo
 
 ![Recovery vs duplicates](experiments/charts/exp2_tradeoff.png)
 
-**Experiments 3 and 4 (Archit):** scale up vs. scale out, and duplicate pushes of the same commit. In progress.
+**Experiment 3: few big workers or many small ones?** (200 PRs, 4 vCPU in total)
+
+| Workers | One scan | Backlog cleared | p95 PR wait | Cost per 1,000 scans (burst) |
+|---|---|---|---|---|
+| 16 × 0.25 vCPU | 2.26 s | 32 s | 24 s | $0.0088 |
+| 8 × 0.5 vCPU | 1.27 s | 36 s | 29 s | $0.0099 |
+| 4 × 1 vCPU | 0.68 s | 38 s | 31 s | $0.0104 |
+
+Four times the CPU makes a scan only 3.3× faster, because downloading, unzipping and writing results don't speed up. So for the same money, many small workers clear the burst sooner. As billed, all three cost about $0.040 per 1,000 scans, because worker start-up and shutdown are most of the bill.
+
+![Scale up vs. scale out](experiments/charts/exp3_speed.png)
+
+**Experiment 4: what happens when the same commit is pushed more than once?** (100 commits × 3 pushes, 5 workers)
+
+| Gap between pushes | Repeats cached | Repeats scanned again | Extra verdicts |
+|---|---|---|---|
+| 0 s | 0% | 100% | 200 |
+| 5 s | 10.5% | 89.5% | 179 |
+| 60 s | 100% | 0% | 0 |
+| 0 s, with the optional fix | 0% (100% `in_progress`) | 0% | 0 |
+
+The trigger's commit cache is check-then-act, so it only helps once the first scan has finished. The optional fix (`trigger_claim_commit = true`, off by default) claims the commit with a DynamoDB conditional write, so only the first push queues a scan.
+
+![Repeat pushes](experiments/charts/exp4_cache.png)
+
+**Experiment 5: cold workers vs. a warm pool** (200 PRs). Starting the workers only after the PRs arrive added 30–33 s to both median and p95 PR wait, at 5 and at 10 workers ([chart](experiments/charts/exp5_cold.png)).
+
+Setup, full tables and limitations for Experiments 3–5 are in [`docs/archit-experiments.md`](docs/archit-experiments.md).
 
 The full write-up, with analysis and limitations, is in the [experiments report](docs/experiments-report.pdf).
 
@@ -94,6 +121,9 @@ cd terraform && terraform init && terraform apply && cd ..
 # 3. run an experiment
 python experiments/run_experiment.py --name exp1-w5 --scans 200 --workers 5
 python experiments/run_experiment.py --name exp2-vt30 --scans 100 --workers 5 --visibility 30 --kill 2 --kill-after 15
+python experiments/run_experiment.py --name exp3-4x1 --scans 200 --workers 4 --cpu 1024 --memory 2048
+python experiments/run_experiment.py --name exp4-gap5 --scans 100 --workers 5 --repeat 3 --repeat-gap 5
+python experiments/run_experiment.py --name exp5-cold-w5 --scans 200 --workers 5 --cold
 
 # 4. charts
 python experiments/make_charts.py
@@ -101,6 +131,10 @@ python experiments/make_charts.py
 # 5. tear down
 cd terraform && terraform destroy
 ```
+
+`terraform/ecr_push.tf` builds the worker images with Windows PowerShell. On macOS or Linux, add a local `terraform/ecr_push_override.tf` that redefines the two `null_resource` provisioners with `/bin/bash`, and don't commit it. On Apple Silicon, also build with `docker build --platform linux/amd64` so the images run on Fargate's default x86 platform.
+
+To try the duplicate-push fix: `terraform apply -var trigger_claim_commit=true`, then run with `--repeat`.
 
 ## Repository layout
 
@@ -119,6 +153,6 @@ docs/                       report, project management, slides, prototype README
 | | Worked on |
 |---|---|
 | Prachit Tupe | Original prototype; Learner Lab deployment; scan instrumentation; worker memory fix; experiment runner; Experiments 1 and 2 |
-| Archit Gupta | Experiments 3 and 4 |
+| Archit Gupta | Runner options for worker size, repeat pushes and cold starts; Experiments 3, 4 and 5; optional duplicate-push fix in the trigger |
 
 The full breakdown, timeline and problems we hit are in [`docs/project-management.md`](docs/project-management.md).
