@@ -10,7 +10,7 @@ How we got from the October proposal to the final system: how we split the work,
 | Early Nov | **Team changed from three to two.** Kunal moved to another team. We asked the professor whether a pair could continue and offered to cut the experiment list to fit two people. Posted the proposal on Piazza. |
 | 23 Nov | **Project Liftoff:** proposal and team charter. |
 | 13 Dec | **Build and run.** New repo from the prototype; deployment fixed for Learner Lab; every scan instrumented; experiment runner built; Experiments 1 and 2 run; memory bug found and fixed; README and report drafted. |
-| 13–14 Dec | **Archit's experiments** (3 and 4) in his own Learner Lab, merged through a PR *(in progress)*; slides and Piazza post. |
+| 14 Dec | **Archit's experiments** in his own Learner Lab: runner options for worker size, repeat pushes and cold starts; Experiments 3, 4 and the optional 5; the conditional-write fix for duplicate pushes. Merged through PR #1. Report and slides updated with all five experiments. |
 
 ## 2. How we broke the problem down
 
@@ -27,6 +27,7 @@ We cut the problem along the pipeline, so each piece could be tested on its own:
 | 2 | What happens to a PR when its worker crashes? | Fast recovery vs. duplicate scans, through the SQS visibility timeout | Prachit |
 | 3 | Few big workers or many small ones? | Cost per scan vs. speed for the same total CPU | Archit |
 | 4 | What happens when the same commit is pushed several times? | Cache savings vs. the check-then-act race in the trigger | Archit |
+| 5 | Start workers when PRs arrive, or keep them warm? | Idle cost vs. start-up delay on every PR | Archit |
 
 5. **Write-up:** charts from a script (`experiments/make_charts.py`) so they can be regenerated from the raw CSVs, then the report, slides and Piazza post.
 
@@ -45,10 +46,12 @@ With two people instead of three or four, we dropped three items:
 | Repo setup, Learner Lab deployment fixes | ✔ | |
 | Scan instrumentation (timestamps, attempts, verdict count) | ✔ | |
 | Finding and fixing the worker memory crash | ✔ | |
-| Experiment runner and chart script | ✔ | Extending with CPU/memory and repeat-push options |
+| Experiment runner and chart script | ✔ (built) | ✔ (added worker size, repeat-push and cold-start options, cost estimates) |
 | Experiments 1 and 2 | ✔ | |
-| Experiments 3 and 4 | | ✔ |
-| README, report, slides | ✔ | Sections for Experiments 3 and 4 |
+| Experiments 3, 4 and 5 | | ✔ |
+| Duplicate-push fix (conditional write in the trigger, behind a flag) | | ✔ |
+| Finding the SIGTERM stop delay | | ✔ |
+| README, report, slides | ✔ | README and notes for Experiments 3–5 (`docs/archit-experiments.md`) |
 
 In the commit history, Prachit's work is on `main` and Archit's is on the `archit/experiments` branch, merged through a pull request.
 
@@ -64,6 +67,8 @@ In the commit history, Prachit's work is on `main` and Archit's is on the `archi
 | **New API key returned 403** | The first scans after deploying were rejected with `Forbidden`. | The key takes about a minute to become active after Terraform creates it. Added a retry, and a note in the setup steps. |
 | **Noisy queue metrics** | SQS's queue-length numbers are approximate and jumped around, which made the backlog chart unreadable. | Rebuilt the chart from our own per-scan timestamps (submitted but not yet finished at each moment), which is exact. |
 | **The laptop went to sleep mid-experiment** | One run of Experiment 2 paused for about 10 minutes. | Its data was unaffected (timestamps come from AWS), but we kept the machine awake for the remaining runs. |
+| **"Killing" a worker took ~40 s** | Archit noticed every stopped worker exited with code 137 about 42 s after `ecs stop-task`. The worker runs as PID 1 and ignores SIGTERM, so ECS waits out its 30 s stop timeout and then force-kills it. That changed when the kills in Experiment 2 actually happened. | We re-checked Experiment 2 against it: the 600/120/30 s conclusions hold, but the 5 s run finished before its workers died, so we corrected the report. Handling SIGTERM is now on the next-steps list; it would also cut ~40 s of billed time from every worker stop. |
+| **Building on a Mac** | `ecr_push.tf` builds the worker images with Windows PowerShell, which Archit's Mac doesn't have. | He used a local, uncommitted Terraform override with bash and built for `linux/amd64`, and documented it in the README. |
 | **A Terraform state backup almost got committed** | A backup file with an unusual name slipped past `.gitignore`. | Caught it before pushing, rewrote the two local commits without it, and widened the ignore rule. State files can contain account details and are never committed. |
 
 ## 5. What we'd do differently

@@ -185,7 +185,7 @@
         <li><b>Long timeout:</b> a PR on a dead worker waits a long time.</li>
         <li><b>Shorter than a scan:</b> SQS thinks healthy workers died, and the same PR gets scanned twice.</li>
       </ul>
-      <p class="muted small" style="margin-top:18px">Each run: 100 PRs, 5 workers, 2 killed 15 s in. Timeouts 600 (prototype), 120, 30, 5 and 2 s. A normal scan takes ~2.3 s.</p>
+      <p class="muted small" style="margin-top:18px">Each run: 100 PRs, 5 workers, <code>ecs stop-task</code> on 2 of them 15 s in. The worker ignores SIGTERM, so ECS force-kills it ~40 s later, mid-scan (Archit caught this). Timeouts 600 (prototype), 120, 30, 5 and 2 s. A normal scan takes ~2.3 s.</p>
     </div>
   </div>
   <div class="foot"><span>SecureGate at Scale</span><span>7</span></div>
@@ -197,34 +197,46 @@
   <img src="../../experiments/charts/exp2_tradeoff.png" style="max-height:3.6in">
   <div class="cols" style="margin-top:6px">
     <div><p class="small" style="margin:0"><b>600 s:</b> two developers waited 11 min, everyone else 25 s.</p></div>
-    <div><p class="small" style="margin:0"><b>5 s:</b> recovery barely visible, zero duplicates.</p></div>
+    <div><p class="small" style="margin:0"><b>30 s:</b> slowest PR 75 s, no duplicates. At 5 s one slow scan was already picked up twice.</p></div>
     <div><p class="small" style="margin:0"><b>2 s:</b> 18 PRs scanned twice, 16 told twice. Nothing had even crashed.</p></div>
   </div>
-  <div class="foot"><span>Fix: timeout just above the slowest scan, heartbeat long scans, idempotent verdicts</span><span>8</span></div>
+  <div class="foot"><span>Fix: timeout with margin above the slowest scan, heartbeat long scans, idempotent verdicts</span><span>8</span></div>
 </section>
 
 <section class="s">
   <div class="kicker">Experiment 3 · Archit</div>
-  <h2>Few big workers or many small ones?</h2>
-  <ul>
-    <li>Same 4 vCPU total: 16 × 0.25 vs. 8 × 0.5 vs. 4 × 1 vCPU.</li>
-    <li>Bigger workers finish each scan faster but cost more per hour. The scanner is single-threaded, and S3 download/upload don't speed up with CPU.</li>
-    <li>Measured: time to clear 200 PRs, p95 wait, Fargate cost per 1,000 scans.</li>
-  </ul>
-  <div class="pending">Chart and results to be added from Archit's runs.</div>
-  <div class="foot"><span>SecureGate at Scale</span><span>9</span></div>
+  <h2>Same money, more small workers wins</h2>
+  <img src="../../experiments/charts/exp3_speed.png" style="max-height:3.7in">
+  <div class="cols" style="margin-top:4px">
+    <div><p class="small" style="margin:0"><b>4× the CPU → only 3.3× faster scans.</b> Download, unzip and writes don't speed up, and the scanner is single-threaded.</p></div>
+    <div><p class="small" style="margin:0"><b>16 × 0.25 vCPU</b> cleared 200 PRs 6 s sooner, p95 7 s lower, 15% cheaper per scan than 4 × 1 vCPU.</p></div>
+    <div><p class="small" style="margin:0"><b>As billed, all ~$0.040 / 1,000 scans:</b> start-up and the ~40 s stop delay are 4/5 of each worker's bill.</p></div>
+  </div>
+  <div class="foot"><span>200 PRs · 4 vCPU / 8 GB in total, so every pool costs the same per hour</span><span>9</span></div>
 </section>
 
 <section class="s">
   <div class="kicker">Experiment 4 · Archit</div>
-  <h2>The same commit pushed three times</h2>
-  <ul>
-    <li>The trigger checks for a finished scan of the same commit and returns the cached verdict.</li>
-    <li>That's <b>check-then-act</b>: copies that arrive before the first scan finishes all miss the cache. A race condition.</li>
-    <li>100 commits × 3 copies, sent 0 s, 5 s and 60 s apart.</li>
-  </ul>
-  <div class="pending">Chart and results to be added from Archit's runs.</div>
-  <div class="foot"><span>SecureGate at Scale</span><span>10</span></div>
+  <h2>The same commit pushed three times: a race in the cache</h2>
+  <img src="../../experiments/charts/exp4_cache.png" style="max-height:3.6in">
+  <div class="cols" style="margin-top:4px">
+    <div><p class="small" style="margin:0"><b>Check-then-act:</b> the cache only knows about <i>finished</i> scans, so copies sent together all miss it. 0 s → 200 extra scans and verdicts.</p></div>
+    <div><p class="small" style="margin:0"><b>Even 5 s apart, 90% miss:</b> with 5 workers most first scans are still in the queue.</p></div>
+    <div><p class="small" style="margin:0"><b>Fix: one conditional write claims the commit.</b> 0 extra scans, and p95 wait fell from 107 s to 41 s.</p></div>
+  </div>
+  <div class="foot"><span>100 commits × 3 pushes · 5 workers · fix is behind a flag, off by default</span><span>10</span></div>
+</section>
+
+<section class="s">
+  <div class="kicker">Experiment 5 · Archit</div>
+  <h2>Starting workers only when PRs arrive adds ~30 s to every wait</h2>
+  <img src="../../experiments/charts/exp5_cold.png" style="max-height:3.6in">
+  <div class="cols" style="margin-top:4px">
+    <div><p class="small" style="margin:0"><b>Cold start = launch delay + 23–31 s start-up</b>, and every PR in the burst pays it.</p></div>
+    <div><p class="small" style="margin:0"><b>Fixed delay, so it hurts more with more workers:</b> 10 workers, median 24 s → 57 s.</p></div>
+    <div><p class="small" style="margin:0"><b>A warm pool of 5 costs ~$44/month.</b> Warm reruns matched Exp 1 within ~3 s in a second account.</p></div>
+  </div>
+  <div class="foot"><span>200 PRs · cold = burst sent first, then workers started</span><span>11</span></div>
 </section>
 
 <section class="s">
@@ -237,20 +249,22 @@
         <li>Load testing finds bugs that one-at-a-time testing never will.</li>
         <li>Queue + stateless workers scale almost linearly, until the part you didn't scale takes over.</li>
         <li>At-least-once means you choose between waiting and duplicates, unless the last step is idempotent.</li>
-        <li>Measure per request. Averages and approximate metrics hid what was going on.</li>
+        <li>Scaling out small workers beats scaling up. Start-up and shutdown dominate the bill.</li>
+        <li>Check-then-act caches race. A conditional write fixes it.</li>
       </ul>
     </div>
     <div>
       <p style="margin-top:0"><b>Next</b></p>
       <ul>
-        <li>Autoscale on queue depth, with a small warm pool.</li>
+        <li>Autoscale small workers on queue depth, with a small warm pool.</li>
+        <li>Handle SIGTERM so stops are instant and don't kill scans.</li>
         <li>Extend the visibility timeout while a scan runs.</li>
-        <li>One conditional write claims each verdict.</li>
+        <li>Turn on the commit claim; make verdicts idempotent.</li>
         <li>Load-test the pentest stage, likely the next bottleneck and the biggest cost.</li>
       </ul>
     </div>
   </div>
-  <div class="foot"><span>SecureGate at Scale</span><span>11</span></div>
+  <div class="foot"><span>SecureGate at Scale</span><span>12</span></div>
 </section>
 
 <section class="s title">
